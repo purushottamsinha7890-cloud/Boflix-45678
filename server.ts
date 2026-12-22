@@ -31,7 +31,9 @@ interface CacheEntry<T> {
   expiresAt: number;
 }
 
+const MAX_CACHE_ENTRIES = 600;
 const cache = new Map<string, CacheEntry<unknown>>();
+const lastGoodCache = new Map<string, unknown>();
 
 function getCached<T>(key: string): T | null {
   const entry = cache.get(key);
@@ -43,8 +45,27 @@ function getCached<T>(key: string): T | null {
   return entry.data as T;
 }
 
+function getStaleFallback<T>(key: string): T | null {
+  return (lastGoodCache.get(key) as T | undefined) ?? null;
+}
+
 function setCached<T>(key: string, data: T, ttlMs: number): void {
+  if (cache.size >= MAX_CACHE_ENTRIES) {
+    const now = Date.now();
+    for (const [k, v] of cache) {
+      if (now > v.expiresAt) cache.delete(k);
+    }
+    if (cache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = cache.keys().next().value;
+      if (oldestKey !== undefined) cache.delete(oldestKey);
+    }
+  }
   cache.set(key, { data, expiresAt: Date.now() + ttlMs });
+  if (lastGoodCache.size >= MAX_CACHE_ENTRIES && !lastGoodCache.has(key)) {
+    const oldestKey = lastGoodCache.keys().next().value;
+    if (oldestKey !== undefined) lastGoodCache.delete(oldestKey);
+  }
+  lastGoodCache.set(key, data);
 }
 
 async function fetchJson<T>(url: string, timeoutMs = 9000): Promise<T> {
@@ -402,11 +423,24 @@ async function fetchDetail(mediaType: MediaType, id: string): Promise<MediaDetai
 const app = express();
 app.use(express.json());
 
+app.get('/api/health', (_req, res) => {
+  res.json({
+    status: 'ok',
+    uptime: Math.round(process.uptime()),
+    servers: ['vidprime', 'vidup'],
+  });
+});
+
 app.get('/api/netmirror/genres', async (_req, res) => {
   try {
     const genres = await loadGenres();
     res.json({ genres });
   } catch (err) {
+    const stale = getStaleFallback<GenreItem[]>('genres');
+    if (stale) {
+      res.json({ genres: stale });
+      return;
+    }
     res.status(502).json({ error: 'Unable to load genres from NetMirror API', details: String(err) });
   }
 });
@@ -464,6 +498,11 @@ app.get('/api/netmirror/home', async (_req, res) => {
     setCached('home', payload, 5 * 60 * 1000);
     res.json(payload);
   } catch (err) {
+    const stale = getStaleFallback<HomeCatalogResponse>('home');
+    if (stale) {
+      res.json(stale);
+      return;
+    }
     res.status(502).json({ error: 'Failed to load NetMirror home catalog', details: String(err) });
   }
 });
@@ -509,6 +548,13 @@ app.get('/api/netmirror/trending', async (req, res) => {
     setCached(cacheKey, payload, 5 * 60 * 1000);
     res.json(payload);
   } catch (err) {
+    const typeParam = String(req.query.type || 'all').toLowerCase();
+    const filterType = typeParam === 'movie' || typeParam === 'tv' ? typeParam : 'all';
+    const stale = getStaleFallback<CuratedCollection>(`trending:${filterType}`);
+    if (stale) {
+      res.json(stale);
+      return;
+    }
     res.status(502).json({ error: 'Failed to load Trending Now collection', details: String(err) });
   }
 });
@@ -520,6 +566,12 @@ app.get('/api/netmirror/collection/:id', async (req, res) => {
     const data = await fetchCollection(id, page);
     res.json(data);
   } catch (err) {
+    const page = Math.max(0, Number(req.query.page || 0));
+    const stale = getStaleFallback<BrowseResponse>(`collection:${req.params.id}:${page}`);
+    if (stale) {
+      res.json(stale);
+      return;
+    }
     res.status(502).json({ error: 'Failed to load collection', details: String(err) });
   }
 });
@@ -1091,23 +1143,56 @@ app.get('/api/netmirror/stream', async (req, res) => {
       if (matched?.id) {
         tmdbId = String(matched.id);
       }
+
+      if (!tmdbId && cleanTitle) {
+        const searchRaw = await fetchJson<{
+          results?: Array<{ id?: string | number; tm_id?: string | number; media_type?: string }>;
+        }>(
+          `${API_BASE_V4}/api/search2/${encodeURIComponent(cleanTitle.replace(/\//g, '--slash--'))}?page=0&p=12`
+        ).catch(() => ({ results: [] }));
+        const sMatch =
+          searchRaw.results?.find((r) => normalizeMediaType(r.media_type) === mediaType) ||
+          searchRaw.results?.[0];
+        if (sMatch?.tm_id) {
+          tmdbId = String(sMatch.tm_id);
+        } else if (sMatch?.id) {
+          const fallbackDetail = await fetchDetail(
+            normalizeMediaType(sMatch.media_type),
+            String(sMatch.id)
+          ).catch(() => null);
+          if (fallbackDetail?.tmdbId) {
+            tmdbId = fallbackDetail.tmdbId;
+          }
+        }
+      }
     }
 
     const encodedId = tmdbId ? encodeURIComponent(tmdbId) : '';
     const isHindiTitle = /\[hindi\]|\bhindi\b/i.test(titleQuery);
-    const vidsyncEmbedUrl = tmdbId
+    const vidprimeEmbedUrl = tmdbId
       ? mediaType === 'tv'
-        ? `https://vidsync.pro/embed/tv/${encodedId}/${se}/${ep}?primarycolor=e11d48${isHindiTitle ? '&dubLang=hindi' : ''}`
-        : `https://vidsync.pro/embed/movie/${encodedId}?primarycolor=e11d48${isHindiTitle ? '&dubLang=hindi' : ''}`
+        ? `https://vidprime.top/tv/${encodedId}/${se}/${ep}`
+        : `https://vidprime.top/movie/${encodedId}`
+      : '';
+    const vidupEmbedUrl = tmdbId
+      ? mediaType === 'tv'
+        ? `https://vidup.to/tv/${encodedId}/${se}/${ep}?autoPlay=false&theme=e11d48`
+        : `https://vidup.to/movie/${encodedId}?autoPlay=false&theme=e11d48`
       : '';
 
-    const servers = vidsyncEmbedUrl
+    const servers = tmdbId
       ? [
           {
-            id: 'vidsync',
-            name: 'Server 1 · VidSync HD',
-            quality: 'Multi-Lang HD',
-            embedUrl: vidsyncEmbedUrl,
+            id: 'vidprime',
+            name: 'Server 1 · VidPrime HD',
+            quality: isHindiTitle ? 'Multi-Lang HD' : 'Fast 1080p HD',
+            embedUrl: vidprimeEmbedUrl,
+          },
+          {
+            id: 'vidup',
+            name: 'Server 2 · VidUp HD',
+            quality: 'Backup 1080p HD',
+            embedUrl: vidupEmbedUrl,
           },
         ]
       : [];
@@ -1138,8 +1223,26 @@ async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
+    });
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result) {
+          next();
+          return;
+        }
+        const patched = result.code.replace(
+          'transport.connect(createHMRHandler(handleMessage));',
+          '/* HMR WebSocket disabled in middleware mode */'
+        );
+        res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache');
+        res.send(patched);
+      } catch (err) {
+        next(err);
+      }
     });
     app.use(vite.middlewares);
   } else {
@@ -1150,9 +1253,24 @@ async function startServer() {
     });
   }
 
+  app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[Server Error]', err);
+    if (!res.headersSent) {
+      res.status(500).json({ error: 'Internal server error' });
+    }
+  });
+
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`NetMirror catalog server running on http://0.0.0.0:${PORT}`);
   });
 }
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[Unhandled Rejection]', reason);
+});
+
+process.on('uncaughtException', (err) => {
+  console.error('[Uncaught Exception]', err);
+});
 
 startServer();

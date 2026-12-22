@@ -59,6 +59,7 @@ export function CatalogBrowser({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
     setTypeFilter(lockedType || initialFilters?.type || 'all');
@@ -122,7 +123,7 @@ export function CatalogBrowser({
     return () => {
       cancelled = true;
     };
-  }, [mode, activeCollection?.id, lockedType, typeFilter, genreId, platform, dubbing, country, sortBy, page]);
+  }, [mode, activeCollection?.id, lockedType, typeFilter, genreId, platform, dubbing, country, sortBy, page, retryTick]);
 
   const resetFilters = () => {
     setTypeFilter(lockedType || 'all');
@@ -370,7 +371,13 @@ export function CatalogBrowser({
             <p className="text-sm font-medium text-rose-200">{error}</p>
             <button
               type="button"
-              onClick={() => setPage(0)}
+              onClick={() => {
+                if (page === 0) {
+                  setRetryTick((n) => n + 1);
+                } else {
+                  setPage(0);
+                }
+              }}
               className="mt-4 inline-flex min-h-[40px] items-center rounded-lg bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500"
             >
               Retry Request

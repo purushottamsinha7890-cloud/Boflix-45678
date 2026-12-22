@@ -6,6 +6,7 @@ import {
   Film,
   Loader2,
   Play,
+  RefreshCw,
   RotateCcw,
   RotateCw,
   Server,
@@ -162,10 +163,12 @@ export function DetailModal({
   const [activeDirectIdx, setActiveDirectIdx] = useState<number>(0);
   const [subtitles, setSubtitles] = useState<SubtitleTrack[]>([]);
   const [servers, setServers] = useState<StreamServer[]>([]);
-  const [activeServerId, setActiveServerId] = useState<string>('vidsync');
+  const [activeServerId, setActiveServerId] = useState<string>('vidprime');
   const [failedHlsIds, setFailedHlsIds] = useState<Set<string>>(() => new Set());
   const [streamLoading, setStreamLoading] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
+  const [streamRetrySeed, setStreamRetrySeed] = useState(0);
+  const [iframeReloadKey, setIframeReloadKey] = useState(0);
 
   const theaterRef = useRef<HTMLDivElement>(null);
   const userPickedServerRef = useRef(false);
@@ -388,7 +391,7 @@ export function DetailModal({
     return () => {
       cancelled = true;
     };
-  }, [item?.id, item?.mediaType, item?.title, selectedSeason, selectedEpisode]);
+  }, [item?.id, item?.mediaType, item?.title, selectedSeason, selectedEpisode, streamRetrySeed]);
 
   if (!item) return null;
 
@@ -526,7 +529,7 @@ export function DetailModal({
                   />
                 ) : (
                   <iframe
-                    key={`${activeEmbedServer.id}-${active.id}-${selectedSeason}-${selectedEpisode}`}
+                    key={`${activeEmbedServer.id}-${active.id}-${selectedSeason}-${selectedEpisode}-${iframeReloadKey}`}
                     src={activeEmbedServer.embedUrl}
                     title={`${active.title} — ${activeEmbedServer.name}`}
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen; screen-wake-lock"
@@ -541,16 +544,26 @@ export function DetailModal({
                   <p className="text-sm font-medium text-rose-300">
                     {streamError || 'No streaming server could be loaded for this title.'}
                   </p>
-                  {detail?.trailerUrl && (
+                  <div className="flex flex-wrap items-center justify-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setTheaterMode('trailer')}
+                      onClick={() => setStreamRetrySeed((n) => n + 1)}
                       className="inline-flex min-h-[40px] items-center gap-2 rounded-lg bg-rose-600 px-4 text-xs font-semibold text-white hover:bg-rose-500"
                     >
-                      <Play className="h-3.5 w-3.5 fill-current" />
-                      <span>Play Preview Trailer Instead</span>
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>Retry Servers</span>
                     </button>
-                  )}
+                    {detail?.trailerUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setTheaterMode('trailer')}
+                        className="inline-flex min-h-[40px] items-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 text-xs font-semibold text-white hover:bg-white/10"
+                      >
+                        <Play className="h-3.5 w-3.5 fill-current" />
+                        <span>Play Preview Trailer</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )
             ) : theaterMode === 'trailer' && detail?.trailerUrl ? (
@@ -698,6 +711,21 @@ export function DetailModal({
                       </button>
                     ))}
                   </div>
+                )}
+
+                {activeEmbedServer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTheaterMode('stream');
+                      setIframeReloadKey((n) => n + 1);
+                    }}
+                    title="Reload current server"
+                    className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-[#09090B] px-3 text-xs font-medium text-zinc-200 whitespace-nowrap transition-colors hover:border-rose-500/50 hover:text-white"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    <span>Reload</span>
+                  </button>
                 )}
 
                 <button

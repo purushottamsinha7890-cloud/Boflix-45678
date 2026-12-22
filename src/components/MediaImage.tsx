@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Film, Tv } from 'lucide-react';
 import { GENERATED_ASSETS } from '../lib/constants';
 import type { MediaType } from '../types/media';
@@ -19,6 +19,10 @@ export function MediaImage({
   className = '',
 }: MediaImageProps) {
   const [hasError, setHasError] = useState(false);
+
+  useEffect(() => {
+    setHasError(false);
+  }, [src]);
 
   const fallbackSrc =
     variant === 'backdrop'
