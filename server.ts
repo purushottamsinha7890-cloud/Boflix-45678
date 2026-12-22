@@ -1273,4 +1273,8 @@ process.on('uncaughtException', (err) => {
   console.error('[Uncaught Exception]', err);
 });
 
-startServer();
+if (!process.env.VERCEL) {
+  startServer();
+}
+
+export default app;
